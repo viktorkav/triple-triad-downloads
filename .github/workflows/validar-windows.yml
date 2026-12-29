@@ -1,0 +1,36 @@
+name: Validar pacote para Windows
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Identificador da versão em preparação
+        required: true
+      hash:
+        description: SHA-256 do arquivo de distribuição
+        required: true
+permissions:
+  contents: write
+jobs:
+  abrir:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Conferir ZIP e iniciar o aplicativo sem janela
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HASH: ${{ inputs.hash }}
+          ID: ${{ inputs.release }}
+        run: |
+          if ($env:ID -notmatch '^[0-9]+$') { throw 'Versão inválida' }
+          $assets = gh api "repos/$env:GITHUB_REPOSITORY/releases/$env:ID/assets" | ConvertFrom-Json
+          $asset = $assets | Where-Object name -eq 'Triple-Triad-Windows.zip'
+          if (!$asset) { throw 'Pacote ausente' }
+          gh api "repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset.id)" -H 'Accept: application/octet-stream' > app.zip
+          if ((Get-FileHash app.zip).Hash -ne $env:HASH) { throw 'Hash incorreto' }
+          Expand-Archive app.zip -DestinationPath app
+          Remove-Item Env:GH_TOKEN
+          $p = Start-Process -FilePath "$PWD/app/TripleTriad.exe" -ArgumentList '--headless --audio-driver Dummy --fixed-fps 60 --quit-after 360 --log-file win.log' -WorkingDirectory "$PWD/app" -PassThru -Wait
+          $log = Get-Content app/win.log
+          $log
+          if ($p.ExitCode -ne 0 -or !($log -match 'Godot Engine') -or ($log -match '^(SCRIPT |SHADER )?ERROR:' | Where-Object { $_ -notmatch 'resources still in use at exit' })) { throw 'Falha ao iniciar' }
